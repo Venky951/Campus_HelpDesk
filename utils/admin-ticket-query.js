@@ -24,7 +24,8 @@ const buildAdminFilter = async ({
   adminId,
   search,
 }) => {
-  const filter = { category: department };
+  // Missing creationState is a legacy completed ticket. Hide only in-flight rows.
+  const filter = { category: department, creationState: { $ne: "pending" } };
   const conditions = [];
   const validStatuses = new Set(ticketStatuses);
   const validPriorities = new Set(ticketPriorities);

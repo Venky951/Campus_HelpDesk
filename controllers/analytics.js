@@ -11,6 +11,7 @@ const {
 const { ticketPriorities, ticketStatuses } = require("../utils/validation");
 
 const departmentMatch = (department) => ({ category: department });
+const visibleTicketMatch = (department) => ({ category: department, creationState: { $ne: "pending" } });
 
 const historyTicketLookup = [
   {
@@ -22,11 +23,12 @@ const historyTicketLookup = [
     },
   },
   { $unwind: "$ticketDoc" },
+  { $match: { "ticketDoc.creationState": { $ne: "pending" } } },
 ];
 
 const getAnalytics = async (department, range) => {
-  const ticketRange = { ...departmentMatch(department), createdAt: { $gte: range.start, $lt: range.end } };
-  const currentMatch = departmentMatch(department);
+  const ticketRange = { ...visibleTicketMatch(department), createdAt: { $gte: range.start, $lt: range.end } };
+  const currentMatch = visibleTicketMatch(department);
   const [
     overviewRows,
     statusRows,
@@ -134,7 +136,7 @@ exports.exportAnalytics = async (req, res, next) => {
   try {
     const range = getAnalyticsRange(req.query);
     if (range.error) return res.status(422).send(range.error);
-    const tickets = await Ticket.find({ category: req.authenticatedUser.department, createdAt: { $gte: range.start, $lt: range.end } })
+    const tickets = await Ticket.find({ ...visibleTicketMatch(req.authenticatedUser.department), createdAt: { $gte: range.start, $lt: range.end } })
       .select("title category status priority createdAt assignedTo reopenCount feedbackRating")
       .populate("assignedTo", "username")
       .sort({ createdAt: 1 })

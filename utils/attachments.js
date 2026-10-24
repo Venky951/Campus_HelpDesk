@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const { GridFSBucket, ObjectId } = require("mongodb");
 const mongoose = require("mongoose");
+const Ticket = require("../models/raisetickect");
 
 const MAX_ATTACHMENT_SIZE = 5 * 1024 * 1024;
 const ALLOWED_ATTACHMENTS = new Map([
@@ -58,14 +59,14 @@ const getBucket = () => {
   return new GridFSBucket(mongoose.connection.db, { bucketName: BUCKET_NAME });
 };
 
-const uploadAttachment = (file, ticketId) =>
+const uploadAttachment = (file, ticketId, options = {}) =>
   new Promise((resolve, reject) => {
-    const bucket = getBucket();
+    const uploadBucket = options.bucket || getBucket();
     const filename = `${crypto.randomUUID()}${getExtension(file.originalname).toLowerCase()}`;
     const originalName = file.originalname
       .replace(/[^\w.\- ]/g, "_")
       .slice(0, 120);
-    const uploadStream = bucket.openUploadStream(filename, {
+    const uploadStream = uploadBucket.openUploadStream(filename, {
       contentType: file.mimetype,
       metadata: {
         application: "campus-helpdesk",
@@ -74,13 +75,17 @@ const uploadAttachment = (file, ticketId) =>
       },
     });
 
-    uploadStream.once("error", (error) => {
-      if (uploadStream.id) {
-        bucket.delete(uploadStream.id).catch(() => {});
-      }
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      if (uploadStream.id) error.fileId = uploadStream.id;
       reject(error);
-    });
+    };
+    uploadStream.once("error", fail);
     uploadStream.once("finish", () => {
+      if (settled) return;
+      settled = true;
       resolve({
         fileId: uploadStream.id,
         filename: originalName,
@@ -88,13 +93,37 @@ const uploadAttachment = (file, ticketId) =>
         size: file.size,
       });
     });
-    uploadStream.end(file.buffer);
+    try {
+      uploadStream.end(file.buffer);
+    } catch (error) {
+      fail(error);
+    }
   });
 
 const deleteAttachment = async (fileId) => {
   if (!fileId) return;
   const id = fileId instanceof ObjectId ? fileId : new ObjectId(fileId);
   await getBucket().delete(id);
+};
+
+const rollbackAttachmentForTicket = async ({
+  fileId,
+  ticketId,
+  TicketModel = Ticket,
+  deleteFile = deleteAttachment,
+}) => {
+  if (!fileId || !ticketId) return { deleted: false, reason: "missing-identifiers" };
+
+  const references = await TicketModel.countDocuments({
+    "attachment.fileId": fileId,
+    _id: { $ne: ticketId },
+  });
+  if (references > 0) {
+    return { deleted: false, reason: "referenced-by-another-ticket" };
+  }
+
+  await deleteFile(fileId);
+  return { deleted: true, reason: "current-request-file-removed" };
 };
 
 const downloadAttachment = (fileId) => {
@@ -109,6 +138,7 @@ module.exports = {
   MAX_ATTACHMENT_SIZE,
   deleteAttachment,
   downloadAttachment,
+  rollbackAttachmentForTicket,
   uploadAttachment,
   validateAttachment,
 };

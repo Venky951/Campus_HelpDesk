@@ -47,15 +47,17 @@ exports.getadmin = async (req, res, next) => {
       resolvedTickets,
     ] = await Promise.all([
       Ticket.countDocuments(filter),
-      Ticket.countDocuments({ category: adminDepartment }),
-      Ticket.countDocuments({ category: adminDepartment, status: "Open" }),
+      Ticket.countDocuments({ category: adminDepartment, creationState: { $ne: "pending" } }),
+      Ticket.countDocuments({ category: adminDepartment, status: "Open", creationState: { $ne: "pending" } }),
       Ticket.countDocuments({
         category: adminDepartment,
         status: "In Progress",
+        creationState: { $ne: "pending" },
       }),
       Ticket.countDocuments({
         category: adminDepartment,
         status: "Resolved",
+        creationState: { $ne: "pending" },
       }),
     ]);
 
@@ -126,6 +128,7 @@ exports.updateAssignment = async (req, res, next) => {
     const ticket = await Ticket.findOne({
       _id: req.params.id,
       category: req.authenticatedUser.department,
+      creationState: { $ne: "pending" },
     }).select("title category assignedTo");
 
     if (!ticket) {
@@ -162,6 +165,7 @@ exports.updateAssignment = async (req, res, next) => {
       {
         _id: ticket._id,
         category: ticket.category,
+        creationState: { $ne: "pending" },
         assignedTo: currentAssignee,
       },
       { $set: { assignedTo: requestedAssignee } },
@@ -243,6 +247,7 @@ exports.updateStatus = async (req, res, next) => {
     const ticket = await Ticket.findOne({
       _id: ticketId,
       category: req.authenticatedUser.department,
+      creationState: { $ne: "pending" },
     });
 
     if (!ticket) {
@@ -346,6 +351,7 @@ exports.updatePriority = async (req, res, next) => {
     const ticket = await Ticket.findOne({
       _id: ticketId,
       category: req.authenticatedUser.department,
+      creationState: { $ne: "pending" },
     });
 
     if (!ticket) {

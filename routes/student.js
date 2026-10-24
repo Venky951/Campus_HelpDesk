@@ -74,6 +74,10 @@ studentdashboard.post(
     .trim()
     .isIn(ticketPriorities)
     .withMessage("Select a valid priority"),
+  body("submissionId")
+    .optional({ checkFalsy: true })
+    .isUUID()
+    .withMessage("Invalid submission identifier"),
   studentdetails.postRaiseTicket,
 );
 studentdashboard.post(

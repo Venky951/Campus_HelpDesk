@@ -161,7 +161,7 @@ exports.getStudentTicket = (req, res, next) =>
     req,
     res,
     next,
-    { _id: req.params.id, student: req.authenticatedUser._id },
+    { _id: req.params.id, student: req.authenticatedUser._id, creationState: { $ne: "pending" } },
     "student/ticket",
     "/student",
   );
@@ -171,7 +171,7 @@ exports.postStudentComment = (req, res, next) =>
     req,
     res,
     next,
-    { _id: req.params.id, student: req.authenticatedUser._id },
+    { _id: req.params.id, student: req.authenticatedUser._id, creationState: { $ne: "pending" } },
     "student/ticket",
     "/student",
     "student",
@@ -182,7 +182,7 @@ exports.getAdminTicket = (req, res, next) =>
     req,
     res,
     next,
-    { _id: req.params.id, category: req.authenticatedUser.department },
+    { _id: req.params.id, category: req.authenticatedUser.department, creationState: { $ne: "pending" } },
     "admin/ticket",
     "/admin",
   );
@@ -192,7 +192,7 @@ exports.postAdminComment = (req, res, next) =>
     req,
     res,
     next,
-    { _id: req.params.id, category: req.authenticatedUser.department },
+    { _id: req.params.id, category: req.authenticatedUser.department, creationState: { $ne: "pending" } },
     "admin/ticket",
     "/admin",
     "admin",
@@ -230,7 +230,7 @@ exports.downloadStudentAttachment = (req, res, next) =>
     req,
     res,
     next,
-    studentAttachmentQuery(req.params.id, req.authenticatedUser._id),
+    { ...studentAttachmentQuery(req.params.id, req.authenticatedUser._id), creationState: { $ne: "pending" } },
   );
 
 exports.downloadAdminAttachment = (req, res, next) =>
@@ -238,5 +238,5 @@ exports.downloadAdminAttachment = (req, res, next) =>
     req,
     res,
     next,
-    adminAttachmentQuery(req.params.id, req.authenticatedUser.department),
+    { ...adminAttachmentQuery(req.params.id, req.authenticatedUser.department), creationState: { $ne: "pending" } },
   );

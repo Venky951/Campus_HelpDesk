@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
+const crypto = require("crypto");
 const mongoose = require("mongoose");
 const test = require("node:test");
 const request = require("supertest");
@@ -379,5 +380,122 @@ test(
     assert.match(csv.headers["content-disposition"], /attachment/);
     assert.match(csv.text, /Integration ticket/);
     assert.doesNotMatch(csv.text, /Hostel ticket/);
+  },
+);
+
+test(
+  "keeps pre-5.4 tickets visible and hides pending submissions from normal workflows",
+  integrationOptions,
+  async () => {
+    const legacyId = new mongoose.Types.ObjectId();
+    const pendingId = new mongoose.Types.ObjectId();
+    const legacyCreatedAt = new Date(Date.now() - 1000);
+    await Ticket.collection.insertMany([
+      {
+        _id: legacyId,
+        title: "Legacy compatibility ticket",
+        category: "IT",
+        description: "A raw pre-5.4 ticket without creation metadata.",
+        status: "Open",
+        student: student._id,
+        createdAt: legacyCreatedAt,
+        updatedAt: legacyCreatedAt,
+      },
+      {
+        _id: pendingId,
+        title: "Pending submission must stay hidden",
+        category: "IT",
+        description: "An in-flight ticket with incomplete submission data.",
+        status: "Open",
+        student: student._id,
+        creationState: "pending",
+        submissionId: crypto.randomUUID(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ]);
+
+    const studentDashboard = await studentAgent.get("/student");
+    assert.match(studentDashboard.text, /Legacy compatibility ticket/);
+    assert.doesNotMatch(studentDashboard.text, /Pending submission must stay hidden/);
+    assert.equal((await studentAgent.get(`/student/ticket/${legacyId}`)).status, 200);
+    assert.equal((await studentAgent.get(`/student/ticket/${pendingId}`)).status, 404);
+
+    const studentCsrf = await csrfFor(studentAgent, "/student");
+    const comment = await studentAgent
+      .post(`/student/ticket/${legacyId}/comment`)
+      .type("form")
+      .send({ _csrf: studentCsrf, message: "Reply on a legacy ticket" });
+    assert.equal(comment.status, 302);
+
+    const adminDashboard = await itAdminAgent.get("/admin");
+    assert.match(adminDashboard.text, /Legacy compatibility ticket/);
+    assert.doesNotMatch(adminDashboard.text, /Pending submission must stay hidden/);
+    assert.equal((await itAdminAgent.get(`/admin/ticket/${legacyId}`)).status, 200);
+    assert.equal((await itAdminAgent.get(`/admin/ticket/${pendingId}`)).status, 404);
+
+    const adminCsrf = await csrfFor(itAdminAgent, "/admin");
+    const assigned = await itAdminAgent
+      .post(`/admin/ticket/${legacyId}/assignment`)
+      .type("form")
+      .send({ _csrf: adminCsrf, assignedTo: String(itAdmin._id) });
+    assert.equal(assigned.status, 302);
+    assert.equal(
+      String((await Ticket.findById(legacyId)).assignedTo),
+      String(itAdmin._id),
+    );
+
+    const history = await TicketHistory.find({ ticket: legacyId });
+    assert.ok(history.some((entry) => entry.action === "COMMENT_ADDED"));
+    assert.ok(history.some((entry) => entry.action === "ASSIGNED"));
+
+    const analytics = await itAdminAgent.get("/admin/analytics");
+    assert.equal(analytics.status, 200);
+    const csv = await itAdminAgent.get("/admin/analytics/export");
+    assert.equal(csv.status, 200);
+    assert.match(csv.text, /Legacy compatibility ticket/);
+    assert.doesNotMatch(csv.text, /Pending submission must stay hidden/);
+  },
+);
+
+test(
+  "deduplicates retries using a student-scoped submission identifier",
+  integrationOptions,
+  async () => {
+    const submissionId = crypto.randomUUID();
+    const firstCsrf = await csrfFor(studentAgent, "/student/raiseticket");
+    const first = await studentAgent
+      .post("/student/raiseticket")
+      .type("form")
+      .send({
+        _csrf: firstCsrf,
+        title: "Retry-safe ticket",
+        category: "IT",
+        description: "A ticket submitted twice with one request identifier.",
+        priority: "Medium",
+        submissionId,
+      });
+    assert.equal(first.status, 302);
+
+    const secondCsrf = await csrfFor(studentAgent, "/student/raiseticket");
+    const second = await studentAgent
+      .post("/student/raiseticket")
+      .type("form")
+      .send({
+        _csrf: secondCsrf,
+        title: "Retry-safe ticket",
+        category: "IT",
+        description: "A ticket submitted twice with one request identifier.",
+        priority: "Medium",
+        submissionId,
+      });
+    assert.equal(second.status, 302);
+    assert.equal(
+      await Ticket.countDocuments({
+        student: student._id,
+        submissionId,
+      }),
+      1,
+    );
   },
 );

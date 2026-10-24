@@ -56,6 +56,83 @@ const getTicketReferences = async (TicketModel) => {
   );
 };
 
+const detectAttachmentConsistency = async ({
+  db = mongoose.connection.db,
+  TicketModel = Ticket,
+} = {}) => {
+  if (!db) throw new Error("MongoDB database handle is required");
+
+  const filesCollection = getCollection(db, "files");
+  const tickets = await TicketModel.find({ attachment: { $exists: true } })
+    .select("_id attachment")
+    .lean();
+  const fileIds = tickets
+    .map((ticket) => ticket.attachment?.fileId)
+    .filter((fileId) => ObjectId.isValid(fileId))
+    .map((fileId) => new ObjectId(fileId));
+  const files = await getDocuments(
+    filesCollection
+      .find({ _id: { $in: fileIds } })
+      .project({ _id: 1, metadata: 1 }),
+  );
+  const filesById = new Map(files.map((file) => [String(file._id), file]));
+  const missingFiles = [];
+  const invalidReferences = [];
+  const incompleteMetadata = [];
+  const mismatchedMetadata = [];
+
+  for (const ticket of tickets) {
+    const attachment = ticket.attachment || {};
+    if (!ObjectId.isValid(attachment.fileId)) {
+      invalidReferences.push({ ticketId: String(ticket._id), reason: "invalid-file-id" });
+      continue;
+    }
+
+    const fileId = String(attachment.fileId);
+    const file = filesById.get(fileId);
+    if (!file) {
+      missingFiles.push({ ticketId: String(ticket._id), fileId });
+      continue;
+    }
+
+    if (
+      !attachment.filename ||
+      !attachment.contentType ||
+      !Number.isInteger(attachment.size) ||
+      attachment.size < 0
+    ) {
+      incompleteMetadata.push({
+        ticketId: String(ticket._id),
+        fileId,
+        reason: "incomplete-ticket-attachment-metadata",
+      });
+    }
+    if (String(file.metadata?.ticketId) !== String(ticket._id)) {
+      mismatchedMetadata.push({
+        ticketId: String(ticket._id),
+        fileId,
+        reason: "gridfs-ticket-metadata-mismatch",
+      });
+    }
+  }
+
+  return {
+    dryRun: true,
+    bucketName: BUCKET_NAME,
+    ticketsScanned: tickets.length,
+    missingFiles,
+    mismatchedMetadata,
+    invalidReferences,
+    incompleteMetadata,
+    counts: {
+      missingFiles: missingFiles.length,
+      mismatchedMetadata: mismatchedMetadata.length,
+      invalidReferences: invalidReferences.length,
+      incompleteMetadata: incompleteMetadata.length,
+    },
+  };
+};
+
 const describeFile = (file, reason) => ({
   fileId: String(file._id),
   uploadDate: file.uploadDate,
@@ -273,6 +350,7 @@ module.exports = {
   APPLICATION_NAME,
   BUCKET_NAME,
   DEFAULT_MIN_AGE_HOURS,
+  detectAttachmentConsistency,
   detectGridFsOrphans,
   getGridFsCleanupConfig,
   verifyCandidateStillOrphaned,

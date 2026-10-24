@@ -6,6 +6,7 @@ const Ticket = require("../models/raisetickect");
 const {
   buildAdminFilter,
 } = require("../utils/admin-ticket-query");
+const { releasePendingSubmissionId } = require("../utils/ticket-submission");
 const {
   notificationTypes,
   notifyUser,
@@ -32,6 +33,23 @@ test("assignment field is optional and defaults to null", () => {
   assert.equal(path.options.default, null);
 });
 
+test("ticket submissions use student-scoped retry identity and completion state", () => {
+  assert.equal(Ticket.schema.path("submissionId").options.trim, true);
+  assert.deepEqual(Ticket.schema.path("creationState").enumValues, [
+    "pending",
+    "completed",
+  ]);
+  assert.ok(
+    Ticket.schema.indexes().some(
+      ([fields, options]) =>
+        fields.student === 1 &&
+        fields.submissionId === 1 &&
+        options.unique === true &&
+        options.partialFilterExpression.submissionId.$type === "string",
+    ),
+  );
+});
+
 test("admin assignment filters support assigned-to-me and unassigned legacy tickets", async () => {
   const assigned = await buildAdminFilter({
     department: "IT",
@@ -44,6 +62,7 @@ test("admin assignment filters support assigned-to-me and unassigned legacy tick
   assert.deepEqual(assigned.$and, [
     { assignedTo: new mongoose.Types.ObjectId("507f1f77bcf86cd799439011") },
   ]);
+  assert.deepEqual(assigned.creationState, { $ne: "pending" });
 
   const unassigned = await buildAdminFilter({
     department: "IT",
@@ -56,6 +75,24 @@ test("admin assignment filters support assigned-to-me and unassigned legacy tick
   assert.deepEqual(unassigned.$and, [
     { $or: [{ assignedTo: null }, { assignedTo: { $exists: false } }] },
   ]);
+  assert.deepEqual(unassigned.creationState, { $ne: "pending" });
+});
+
+test("failed ticket cleanup releases only the pending row retry identifier", async () => {
+  let update;
+  await releasePendingSubmissionId({
+    ticketId: "pending-ticket",
+    TicketModel: {
+      updateOne: async (filter, operation) => {
+        update = { filter, operation };
+      },
+    },
+  });
+
+  assert.deepEqual(update, {
+    filter: { _id: "pending-ticket", creationState: "pending" },
+    operation: { $unset: { submissionId: 1 } },
+  });
 });
 
 test("assignment notifications are recipient-scoped and deduplicated by event key", async () => {

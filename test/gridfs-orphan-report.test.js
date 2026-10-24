@@ -3,6 +3,7 @@ const { ObjectId } = require("mongodb");
 const test = require("node:test");
 const {
   APPLICATION_NAME,
+  detectAttachmentConsistency,
   detectGridFsOrphans,
   getGridFsCleanupConfig,
   verifyCandidateStillOrphaned,
@@ -248,4 +249,66 @@ test("verification rechecks age and fails safely when a ticket reference changes
     eligibleForReview: false,
     reason: "ticket-reference-added",
   });
+});
+
+test("attachment consistency report detects missing, invalid, incomplete, and mismatched references", async () => {
+  const validId = makeId();
+  const missingId = makeId();
+  const database = createDatabase({
+    files: [
+      file(validId, oldDate, {
+        metadata: { application: APPLICATION_NAME, ticketId: "ticket-valid" },
+      }),
+    ],
+    chunks: [],
+  });
+  const TicketModel = {
+    find: () => ({
+      select: () => ({
+        lean: async () => [
+          {
+            _id: "ticket-valid",
+            attachment: {
+              fileId: validId,
+              filename: "report.pdf",
+              contentType: "application/pdf",
+              size: 10,
+            },
+          },
+          {
+            _id: "ticket-missing",
+            attachment: {
+              fileId: missingId,
+              filename: "report.pdf",
+              contentType: "application/pdf",
+              size: 10,
+            },
+          },
+          {
+            _id: "ticket-invalid",
+            attachment: { fileId: "not-an-object-id" },
+          },
+          {
+            _id: "ticket-incomplete",
+            attachment: {
+              fileId: validId,
+              contentType: "application/pdf",
+              size: 10,
+            },
+          },
+        ],
+      }),
+    }),
+  };
+
+  const report = await detectAttachmentConsistency({
+    db: database,
+    TicketModel,
+  });
+
+  assert.equal(report.dryRun, true);
+  assert.equal(report.counts.missingFiles, 1);
+  assert.equal(report.counts.invalidReferences, 1);
+  assert.equal(report.counts.incompleteMetadata, 1);
+  assert.equal(report.counts.mismatchedMetadata, 1);
 });

@@ -109,6 +109,16 @@ The command requires an explicit `GRIDFS_CLEANUP_MONGO_URI` whose database name 
 
 Known limitations include the inability to prove ownership for files without the application's metadata marker and the inability to recover the intent of an interrupted upload. Those records remain report-only and must be reviewed using a separate, controlled operational process.
 
+### Attachment reliability and consistency diagnostics
+
+Ticket submission validates the form and attachment metadata before creating records. A submission form contains a student-scoped UUID. The ticket has a unique `(student, submissionId)` index, so retrying the same form cannot create a second ticket; opening the form again creates a new UUID and permits an intentional new ticket with identical content.
+
+The ticket is created before its optional GridFS upload because GridFS and the ticket collection are not one transaction in this application. After a successful upload, the ticket is updated with the exact GridFS file identifier. Stream failures and interrupted uploads reject the request, guard against duplicate completion callbacks, and retain the exact current-request identifiers for recovery. Failures after upload attempt to remove only the current file after verifying that no other ticket references it, then remove only the current ticket. If ticket deletion fails, the pending row remains hidden and its retry identifier is cleared when possible so a legitimate retry is not permanently blocked. Rollback failures are logged with sanitized ticket/file identifiers and can be reviewed using the read-only attachment consistency and GridFS orphan reports; inspect and reconcile any pending rows before removing them manually.
+
+The consistency diagnostic is available through the `detectAttachmentConsistency` utility and is not run during startup. It reports only counts and identifiers for tickets that reference missing GridFS files, have invalid or incomplete attachment metadata, or disagree with the GridFS `metadata.ticketId` value. It performs no repair or deletion. Manual investigation should compare the report with the ticket record, `attachments.files`, and `attachments.chunks` in the same disposable database, without downloading file contents.
+
+Known limitations include the lack of a cross-collection transaction between MongoDB ticket writes and GridFS streams, and the possibility that a process interruption leaves a reportable orphan. Automatic repair and orphan cleanup remain disabled.
+
 ### 4. Start the Development Server
 
 ```bash

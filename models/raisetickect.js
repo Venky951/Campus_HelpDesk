@@ -38,6 +38,16 @@ const raiseTicketSchema = new mongoose.Schema(
       ref: "User",
       required: true,
     },
+    submissionId: {
+      type: String,
+      trim: true,
+      match: /^[0-9a-f-]{36}$/i,
+    },
+    creationState: {
+      type: String,
+      enum: ["pending", "completed"],
+      default: "completed",
+    },
     admin: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     assignedTo: {
       type: mongoose.Schema.Types.ObjectId,
@@ -84,5 +94,9 @@ const raiseTicketSchema = new mongoose.Schema(
 
 raiseTicketSchema.index({ category: 1, createdAt: -1 });
 raiseTicketSchema.index({ category: 1, status: 1, priority: 1, createdAt: -1 });
+raiseTicketSchema.index(
+  { student: 1, submissionId: 1 },
+  { unique: true, partialFilterExpression: { submissionId: { $type: "string" } } },
+);
 
 module.exports = mongoose.model("RaiseTicket", raiseTicketSchema);

@@ -13,6 +13,7 @@ const MAX_FEEDBACK_COMMENT_LENGTH = 2000;
 const studentTicketQuery = (ticketId, studentId) => ({
   _id: ticketId,
   student: studentId,
+  creationState: { $ne: "pending" },
 });
 
 const redirectToTicket = (ticketId) => `/student/ticket/${ticketId}`;

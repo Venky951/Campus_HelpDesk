@@ -1,8 +1,9 @@
+const crypto = require("crypto");
 const Ticket = require("../models/raisetickect");
 const { actions, recordTicketHistory } = require("../utils/ticket-history");
 const { validationResult } = require("express-validator");
 const {
-  deleteAttachment,
+  rollbackAttachmentForTicket,
   uploadAttachment,
   validateAttachment,
 } = require("../utils/attachments");
@@ -12,6 +13,17 @@ const {
   safelyNotify,
 } = require("../utils/notifications");
 const { getNotificationSummary } = require("../utils/notification-summary");
+const { releasePendingSubmissionId } = require("../utils/ticket-submission");
+
+const logRollbackFailure = (ticketId, fileId, error) => {
+  console.error(
+    "Attachment rollback failed:",
+    error.name || "Error",
+    error.message,
+    `ticket=${ticketId}`,
+    `file=${fileId || "none"}`,
+  );
+};
 
 exports.getStudentDashboard = async (req, res, next) => {
   try {
@@ -20,6 +32,7 @@ exports.getStudentDashboard = async (req, res, next) => {
     // Get all tickets of logged-in student
     const tickets = await Ticket.find({
       student: studentId,
+      creationState: { $ne: "pending" },
     }).sort({ createdAt: -1 });
 
     // Counts
@@ -63,6 +76,7 @@ exports.getRaiseTicket = async (req, res, next) => {
       user: req.session.user,
       errors: [],
       notificationSummary,
+      submissionId: crypto.randomUUID(),
     });
   } catch (error) {
     next(error);
@@ -71,6 +85,11 @@ exports.getRaiseTicket = async (req, res, next) => {
 exports.postRaiseTicket = async (req, res, next) => {
   try {
     const { title, category, description, priority } = req.body || {};
+    const submissionId =
+      typeof req.body?.submissionId === "string" &&
+      /^[0-9a-f-]{36}$/i.test(req.body.submissionId)
+        ? req.body.submissionId
+        : crypto.randomUUID();
     const errors = validationResult(req);
 
     const attachmentResult = req.attachmentUploadError
@@ -87,6 +106,7 @@ exports.postRaiseTicket = async (req, res, next) => {
         isLoggedIn: req.isLoggedIn,
         user: req.session.user,
         errors: requestErrors,
+        submissionId,
       });
     }
 
@@ -97,14 +117,34 @@ exports.postRaiseTicket = async (req, res, next) => {
       status: "Open",
       priority: priority,
       student: req.session.user._id,
+      submissionId,
+      creationState: "pending",
     });
 
-    await ticket.save();
+    await ticket.validate();
+    try {
+      await ticket.save();
+    } catch (error) {
+      if (error.code === 11000 && submissionId) {
+        const existingTicket = await Ticket.findOne({
+          student: req.session.user._id,
+          submissionId,
+        }).select("_id creationState");
+        if (existingTicket?.creationState === "completed") {
+          return res.redirect("/student");
+        }
+        if (existingTicket) {
+          return res.status(409).send("Ticket submission is still in progress");
+        }
+      }
+      throw error;
+    }
 
-    let attachment;
+    let attachmentFileId;
     try {
       if (req.file) {
-        attachment = await uploadAttachment(req.file, ticket._id);
+        const attachment = await uploadAttachment(req.file, ticket._id);
+        attachmentFileId = attachment.fileId;
         ticket.attachment = attachment;
         await ticket.save();
       }
@@ -115,6 +155,8 @@ exports.postRaiseTicket = async (req, res, next) => {
         actorRole: "student",
         action: actions.CREATED,
       });
+      ticket.creationState = "completed";
+      await ticket.save();
       await safelyNotify(
         notifyAdmins({
           department: ticket.category,
@@ -125,8 +167,29 @@ exports.postRaiseTicket = async (req, res, next) => {
         }),
       );
     } catch (historyError) {
-      await deleteAttachment(attachment?.fileId).catch(() => {});
-      await Ticket.deleteOne({ _id: ticket._id });
+      attachmentFileId = attachmentFileId || historyError.fileId;
+      if (attachmentFileId) {
+        try {
+          await rollbackAttachmentForTicket({
+            fileId: attachmentFileId,
+            ticketId: ticket._id,
+          });
+        } catch (rollbackError) {
+          logRollbackFailure(ticket._id, attachmentFileId, rollbackError);
+        }
+      }
+      try {
+        await Ticket.deleteOne({ _id: ticket._id });
+      } catch (rollbackError) {
+        logRollbackFailure(ticket._id, attachmentFileId, rollbackError);
+        // Free the retry key if deletion failed. The pending row stays hidden
+        // from normal ticket views and can be inspected during recovery.
+        try {
+          await releasePendingSubmissionId({ ticketId: ticket._id });
+        } catch (recoveryError) {
+          logRollbackFailure(ticket._id, attachmentFileId, recoveryError);
+        }
+      }
       throw historyError;
     }
 
